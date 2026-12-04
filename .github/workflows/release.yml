@@ -40,7 +40,7 @@ env:
 jobs:
   # The version without "v": from the tag, on a pull request from Cargo.toml.
   version:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       ver: ${{ steps.ver.outputs.ver }}
@@ -64,7 +64,7 @@ jobs:
   # before its tag exists. The job itself must not be skipped: GitHub then skips every job that
   # depends on it, directly or not.
   verify:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -120,7 +120,7 @@ jobs:
   test:
     needs: verify
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,7 +301,7 @@ jobs:
   # a change to what a package holds shows up in review. A release needs it too.
   contents:
     needs: [version, binary, deb, rpm, arch]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -388,7 +388,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: [binary, deb, rpm, arch, contents]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
