@@ -1,0 +1,5 @@
+# actionlint does not know these GitHub-hosted runner labels yet.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
