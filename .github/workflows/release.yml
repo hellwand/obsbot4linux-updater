@@ -154,7 +154,7 @@ jobs:
     # Built in Ubuntu 22.04 (glibc 2.35), not on the runner: the runner's glibc would become the
     # floor of the released binaries (the README names 2.34, the contents job enforces it).
     # The image is the multi-arch index of ubuntu:22.04, pinned by digest.
-    container: ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+    container: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 30
     steps:
       # the image has no compiler, curl or git, and no Rust
