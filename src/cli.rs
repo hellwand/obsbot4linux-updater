@@ -294,7 +294,7 @@ fn flash(
         &mut flashing(1),
     )
     .map_err(|e| with_next_step(e, &bus))?;
-    phase_end(1, end);
+    phase_end(end);
     // Without an observed `done` nothing is continued automatically.
     flash::require_done(end)?;
 
@@ -392,7 +392,7 @@ fn phase2(
         &mut progress(2, &plan.firmware_name),
         &mut flashing(2),
     )?;
-    phase_end(2, end);
+    phase_end(end);
 
     if report::verbose() {
         out!("[7/7] waiting for the camera to return as a webcam");
@@ -460,14 +460,15 @@ fn flashing(phase: u8) -> impl FnMut(u64, &obsbot4linux_updater::mtp::PollEvent)
     }
 }
 
-fn phase_end(phase: u8, end: PollEnd) {
+fn phase_end(end: PollEnd) {
     // Ends the in-place poll line; off a terminal the meter already ended its line.
     if std::io::stderr().is_terminal() || report::verbose() {
         err!();
     }
     match end {
         PollEnd::Done if report::verbose() => out!("      flash reported: done"),
-        PollEnd::Done => out!("Phase {phase} of 2 done."),
+        // The meter already printed "installed after N s".
+        PollEnd::Done => {}
         PollEnd::DeviceGone => out!(
             "      !! the device vanished before it reported done; completion was NOT observed"
         ),

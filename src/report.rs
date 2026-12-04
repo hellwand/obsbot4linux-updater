@@ -118,7 +118,8 @@ impl PollMeter {
         let line = format!("      {line}");
         let last = matches!(event, PollEvent::Done | PollEvent::Gone);
         if self.tty {
-            return Some(format!("\r{line}          "));
+            // `\x1b[K` clears the rest of the line: the end line is shorter than the busy line.
+            return Some(format!("\r\x1b[K{line}"));
         }
         if !last && self.last_printed.is_some_and(|p| secs < p + 10) {
             return None;
@@ -204,5 +205,17 @@ mod tests {
         assert_eq!(printed, [0, 10, 20]);
         let end = m.update(24, &PollEvent::Done).unwrap();
         assert!(end.contains("installed after 24 s") && end.ends_with('\n'));
+    }
+
+    #[test]
+    fn terminal_redraw_clears_the_longer_line_it_overwrites() {
+        // Why: the end line is shorter than the "elapsed" line; without a clear, its tail stays on screen.
+        let mut m = PollMeter::new(1, true, false);
+        let busy = m.update(24, &PollEvent::Busy(vec![])).unwrap();
+        assert!(busy.contains("elapsed"));
+        let end = m.update(24, &PollEvent::Done).unwrap();
+        let after_cr = end.rsplit('\r').next().unwrap();
+        assert!(after_cr.starts_with("\x1b[K"));
+        assert!(!after_cr.contains("elapsed"));
     }
 }
