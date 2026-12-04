@@ -27,7 +27,14 @@ Build with `cargo build --release`; the binary is `target/release/obsbot4linux-u
   the header strings, and a mislabelled file is refused. Region, hardware and release must
   match the reference, and its UPDATERFS descriptor must describe this firmware.
 - `build` writes the phase-1 package; for 6.2.8.1 it is byte-identical to Center's.
-- `dry-run` validates both files, builds the package and prints the plan.
+- `dry-run` validates both files, builds the package and prints the plan: firmware file,
+  model, the version it installs, and the expected duration. The camera's current version is
+  not read before flashing, so only the new one is shown.
+- `--verbose` (`-v`, any command) adds the protocol detail: the operation-level plan and
+  timing table, the camera's storage figures, raw status words (`busy 01060601`) while it
+  installs, the status block at the end, and the endpoint 0x86 events. Without it the output is
+  plain language and fits on one screen. Progress redraws in place on a terminal; in a pipe
+  or log file it prints one line per 10 %.
 - `flash` follows OBSBOT Center's operation sequence and timing (`src/flash.rs` has the
   pauses, `src/transition.rs` the phase transitions). The flash runs in two phases: after
   each, the status is polled (every 2 s in phase 1, 3 s in phase 2, 2 s timeout) until the
@@ -68,8 +75,9 @@ recovery section below.
 
 ## Pre-flight checklist
 
-1. Run `dry-run` with your two files; expect the plan with both file names and the timing
-   table, and no error.
+1. Run `dry-run` with your two files; expect the plan (firmware, model, new version,
+   expected duration; with `--verbose` also the operation list and timing table), and no
+   error.
 2. Have a way to recover ready: OBSBOT Center on Windows (a VM with USB passthrough works)
    with the same firmware file. See Recovery.
 3. Stop everything else that talks to the camera. Stopping obsbot4linux is not needed with
@@ -87,10 +95,12 @@ recovery section below.
    confirmation prompt needs a real tty.
 6. Run `flash`, then type `flash <firmware name>` when asked, and keep the window visible.
 
-What to expect: the camera becomes an MTP gadget within seconds (limit 45 s); phase 1 sends
-about 13 MB and is done after roughly 10 s; the camera re-enumerates (about 20 s); phase 2
-sends about 92 MB and is done after roughly a minute; the webcam returns (limit 240 s) and a
-status block is printed. If the tool stops with a timeout before anything is sent, the camera
+What to expect: the whole run takes about 2-3 minutes. The camera becomes an MTP gadget within
+seconds (limit 45 s); phase 1 sends about 13 MB and is done after roughly 10 s; the camera
+re-enumerates (about 20 s); phase 2 sends about 92 MB and is done after roughly a minute; the
+webcam returns (limit 240 s) and the last line reads `Done. Firmware <version> is installed
+and the camera is back.` (the raw status block is printed only with `--verbose`, or when
+completion was not observed). If the tool stops with a timeout before anything is sent, the camera
 is still a webcam and nothing has happened. Any other failure: do not retry blindly, keep
 the log, replug the camera and use the recovery below. Phase 2 stopping after phase 1 is
 what `resume2` is for.

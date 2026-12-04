@@ -259,6 +259,9 @@ pub fn ops(items: &[Item]) -> Vec<Step> {
 #[derive(Debug)]
 pub struct Plan {
     pub firmware_name: String,
+    /// The version the file carries, "6.2.8.1". The camera's current version is not read
+    /// before flashing, so this is the only version the plan can name.
+    pub version: String,
     pub firmware: Vec<u8>,
     pub ugsys_name: String,
     pub package: Vec<u8>,
@@ -277,6 +280,7 @@ impl Plan {
         let package = ugsys::build(&firmware, &reference)?;
         let header = Header::parse(&firmware)?;
         let firmware_name = header.firmware_name();
+        let version = header.version_string();
         let on_disk = fw_path
             .file_name()
             .ok_or_else(|| Error::Invalid("firmware path has no file name".into()))?
@@ -292,19 +296,31 @@ impl Plan {
         Ok(Self {
             ugsys_name: header.ugsys_name(),
             firmware_name,
+            version,
             firmware,
             package,
         })
     }
 
-    /// The human-readable plan, nothing in it is sent by describing it.
-    pub fn describe(&self, transition: &Transition) -> Vec<String> {
+    /// The human-readable plan, nothing in it is sent by describing it. By default the
+    /// summary a user can act on; `verbose` adds the operation-level plan and timing.
+    pub fn describe(&self, transition: &Transition, verbose: bool) -> Vec<String> {
         let mut lines = vec![
-            format!(
-                "Firmware:        {} ({} bytes)",
-                self.firmware_name,
-                self.firmware.len()
-            ),
+            format!("Firmware:         {}", self.firmware_name),
+            "Model:            OBSBOT Tiny 2 Lite".to_owned(),
+            format!("New version:      {}", self.version),
+            "Expected duration: about 2-3 minutes; do not unplug the camera.".to_owned(),
+        ];
+        if !verbose {
+            return lines;
+        }
+        lines.extend(self.describe_protocol(transition));
+        lines
+    }
+
+    fn describe_protocol(&self, transition: &Transition) -> Vec<String> {
+        let mut lines = vec![
+            format!("Firmware size:    {} bytes", self.firmware.len()),
             format!(
                 "Phase-1 package: {} ({} bytes)",
                 self.ugsys_name,
@@ -548,19 +564,38 @@ pub fn flash_result(end: PollEnd) -> &'static str {
     }
 }
 
+/// The first sentence of the closing report. Plain by default; `--verbose` keeps the
+/// protocol-level wording. Without an observed `done` it never claims an install.
+pub fn result_line(end: PollEnd, version: &str, verbose: bool) -> String {
+    match (end, verbose) {
+        (PollEnd::Done, false) => {
+            format!("Done. Firmware {version} is installed and the camera is back.")
+        }
+        (_, false) => format!("Flash result: {}. Camera is back.", flash_result(end)),
+        (_, true) => format!("done; flash result: {}. Camera is back.", flash_result(end)),
+    }
+}
+
 /// The closing line after the camera is back as a webcam. A failing status read after the
-/// flash is a warning about the read, not a failed flash.
-pub fn completion_report<S: AsRef<[u8]>>(end: PollEnd, status: &Result<S>) -> String {
-    let result = flash_result(end);
+/// flash is a warning about the read, not a failed flash. The raw status block is shown
+/// with `--verbose` or when completion was not observed (then it is the evidence).
+pub fn completion_report<S: AsRef<[u8]>>(
+    end: PollEnd,
+    status: &Result<S>,
+    version: &str,
+    verbose: bool,
+) -> String {
+    let result = result_line(end, version, verbose);
     match status {
-        Ok(s) => {
+        Ok(s) if verbose || end != PollEnd::Done => {
             let s = s.as_ref();
             let head: String = s.iter().take(16).map(|b| format!("{b:02x}")).collect();
-            format!("done; flash result: {result}. Camera is back. Status block: {head}")
+            format!("{result} Status block: {head}")
         }
+        Ok(_) => result,
         Err(e) => format!(
-            "done; flash result: {result}. Camera is back. WARNING: reading its status block \
-             failed ({e}); that is not a flash failure"
+            "{result} WARNING: reading its status block failed ({e}); that is not a flash \
+             failure"
         ),
     }
 }
@@ -1259,11 +1294,12 @@ mod tests {
     fn plan_describe_names_both_phases_and_the_transition() {
         let plan = Plan {
             firmware_name: "fw.bin".into(),
+            version: "6.2.8.1".into(),
             firmware: vec![0; 10],
             ugsys_name: "Ugsys_fw.bin".into(),
             package: vec![0; 20],
         };
-        let text = plan.describe(&Transition::default()).join("\n");
+        let text = plan.describe(&Transition::default(), true).join("\n");
         assert!(text.contains("Ugsys_fw.bin"));
         assert!(text.contains("rename to \"fw.bin\""));
         assert!(text.contains("poll 0x9701"));
@@ -1272,23 +1308,91 @@ mod tests {
         assert!(text.contains("stage-2 storage") || text.contains("stage-2"));
     }
 
+    fn plan10() -> Plan {
+        Plan {
+            firmware_name: "Obsbot_ty2lite_OA_E_PW103_6.2.8.1_release.bin".into(),
+            version: "6.2.8.1".into(),
+            firmware: vec![0; 10],
+            ugsys_name: "Ugsys_fw.bin".into(),
+            package: vec![0; 20],
+        }
+    }
+
+    #[test]
+    fn the_default_plan_tells_a_user_what_will_happen_and_hides_the_protocol() {
+        // Why: a user decides on file, model, version and duration; selector bytes and MTP
+        // operation names are not something they can act on.
+        let text = plan10().describe(&Transition::default(), false).join("\n");
+        for want in [
+            "Obsbot_ty2lite_OA_E_PW103_6.2.8.1_release.bin",
+            "Tiny 2 Lite",
+            "6.2.8.1",
+            "about 2-3 minutes",
+            "do not unplug",
+        ] {
+            assert!(text.contains(want), "{want} missing in:\n{text}");
+        }
+        for raw in [
+            "0x9701",
+            "SendObjectInfo",
+            "selector",
+            "unit2/sel2",
+            "CloseSession",
+        ] {
+            assert!(
+                !text.contains(raw),
+                "{raw} leaked into the default plan:\n{text}"
+            );
+        }
+        assert!(text.lines().count() <= 6, "{text}");
+    }
+
+    #[test]
+    fn the_verbose_plan_keeps_everything_the_default_has_and_the_protocol_detail() {
+        let plan = plan10();
+        let default = plan.describe(&Transition::default(), false);
+        let verbose = plan.describe(&Transition::default(), true);
+        assert!(default.iter().all(|l| verbose.contains(l)));
+        let text = verbose.join("\n");
+        assert!(text.contains("unit2/sel2") && text.contains("poll 0x9701"));
+        assert!(text.contains("Timing:"));
+    }
+
+    #[test]
+    fn the_default_result_is_plain_and_the_verbose_one_keeps_the_status_block() {
+        // Why: a successful flash needs one sentence, not 16 zero bytes; the block is
+        // evidence, so it stays for --verbose and for any run that is not a clean success.
+        let ok: Result<[u8; 16]> = Ok([0; 16]);
+        let line = completion_report(PollEnd::Done, &ok, "6.2.8.1", false);
+        assert_eq!(
+            line,
+            "Done. Firmware 6.2.8.1 is installed and the camera is back."
+        );
+        let line = completion_report(PollEnd::Done, &ok, "6.2.8.1", true);
+        assert!(line.contains("Status block: 00000000000000000000000000000000"));
+        assert!(line.contains("phase 2 reported done"));
+        let line = completion_report(PollEnd::DeviceGone, &ok, "6.2.8.1", false);
+        assert!(line.contains("NOT observed") && line.contains("Status block"));
+        assert!(!line.contains("is installed"), "{line}");
+    }
+
     // ---- the closing report (L5) ----
 
     #[test]
     fn a_failing_status_read_after_a_good_flash_is_a_warning_with_the_flash_result() {
         let bad: Result<[u8; 4]> = Err(Error::NoCamera);
-        let line = completion_report(PollEnd::Done, &bad);
+        let line = completion_report(PollEnd::Done, &bad, "6.2.8.1", true);
         assert!(line.contains("WARNING"), "{line}");
         assert!(line.contains("flash completed"), "{line}");
         assert!(line.contains("not a flash failure"), "{line}");
         let good: Result<[u8; 4]> = Ok([0xde, 0xad, 0xbe, 0xef]);
-        let line = completion_report(PollEnd::Done, &good);
+        let line = completion_report(PollEnd::Done, &good, "6.2.8.1", true);
         assert!(
             line.contains("deadbeef") && !line.contains("WARNING"),
             "{line}"
         );
         // the flash result is stated truthfully when completion was not observed
-        let line = completion_report(PollEnd::DeviceGone, &good);
+        let line = completion_report(PollEnd::DeviceGone, &good, "6.2.8.1", true);
         assert!(line.contains("NOT observed"), "{line}");
     }
 

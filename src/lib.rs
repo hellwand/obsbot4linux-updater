@@ -8,6 +8,7 @@ pub mod flash;
 pub mod interrupt;
 pub mod lease;
 pub mod mtp;
+pub mod report;
 pub mod transition;
 pub mod trigger;
 pub mod ugsys;

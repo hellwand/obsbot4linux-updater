@@ -172,7 +172,8 @@ fn event_loop(fd: RawFd, ep: u8, stop: &AtomicBool) {
             let rc = unsafe { libc::ioctl(fd, USBDEVFS_REAPURBNDELAY, &mut reaped) };
             if rc == 0 {
                 let n = urb.actual_length.max(0) as usize;
-                if n > 0 {
+                // Drained either way; only shown with --verbose.
+                if n > 0 && crate::report::verbose() {
                     let _ = writeln!(io::stderr(), "      0x86 {}", describe_event(&buf[..n]));
                 }
                 break; // resubmit
@@ -445,10 +446,12 @@ impl Transport for UsbfsDevice {
             // No interrupt endpoint found: log it, but let the flash go on. The device may
             // simply not expose one; the drain is a safeguard, not a transfer step.
             None => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "      note: no interrupt endpoint on the gadget; not draining events"
-                );
+                if crate::report::verbose() {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "      note: no interrupt endpoint on the gadget; not draining events"
+                    );
+                }
             }
         }
         Ok(())

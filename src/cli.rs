@@ -5,16 +5,17 @@
 //! `build` and `dry-run` never touch a device. Only `flash` and `resume2`, each behind
 //! `--i-understand-the-risk` and a typed confirmation, talk to the camera.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use obsbot4linux_updater::error::{Error, Result};
 use obsbot4linux_updater::flash::{self, PhaseJob, Plan, Stage};
 use obsbot4linux_updater::interrupt::SigintGuard;
 use obsbot4linux_updater::lease::{self, Lease, Outcome};
-use obsbot4linux_updater::mtp::{PollEnd, PollEvent, StorageInfo};
+use obsbot4linux_updater::mtp::{PollEnd, StorageInfo};
+use obsbot4linux_updater::report::{self, PollMeter, SendMeter};
 use obsbot4linux_updater::transition::{Bus, SysBus, Transition, with_next_step};
 use obsbot4linux_updater::trigger::{self, Xu};
 
@@ -47,6 +48,9 @@ macro_rules! err_inline {
     about = "Update the OBSBOT Tiny 2 Lite firmware from Linux (private; can brick the camera)"
 )]
 struct Cli {
+    /// Also print the protocol detail (MTP operations, raw status words, endpoint 0x86 events)
+    #[arg(long, short, global = true)]
+    verbose: bool,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -122,6 +126,7 @@ impl TransitionArgs {
 
 pub fn run() -> i32 {
     let cli = Cli::parse();
+    report::set_verbose(cli.verbose);
     let result = match cli.command {
         Cmd::Build {
             firmware,
@@ -173,7 +178,7 @@ fn build(firmware: &Path, reference: &Path, out: &Path) -> Result<()> {
 }
 
 fn print_plan(plan: &Plan, transition: &Transition) {
-    for line in plan.describe(transition) {
+    for line in plan.describe(transition, report::verbose()) {
         out!("{line}");
     }
 }
@@ -253,16 +258,26 @@ fn flash(
     }
 
     let bus = SysBus;
-    out!("[1/7] trigger -> MTP gadget mode");
+    if report::verbose() {
+        out!("[1/7] trigger -> MTP gadget mode");
+    } else {
+        out!("Switching the camera into update mode...");
+    }
     trigger::trigger()?;
     let gadget = transition.wait_gadget_appear(&bus)?;
-    out!("      gadget at bus{} dev{}", gadget.busnum, gadget.devnum);
+    if report::verbose() {
+        out!("      gadget at bus{} dev{}", gadget.busnum, gadget.devnum);
+    }
 
-    out!(
-        "[2-5/7] phase 1: send {}, rename to {}, poll until done",
-        plan.ugsys_name,
-        plan.firmware_name
-    );
+    if report::verbose() {
+        out!(
+            "[2-5/7] phase 1: send {}, rename to {}, poll until done",
+            plan.ugsys_name,
+            plan.firmware_name
+        );
+    } else {
+        out!("Phase 1 of 2: installing the update package...");
+    }
     let end = flash::send_phase(
         &gadget,
         &PhaseJob {
@@ -275,23 +290,29 @@ fn flash(
             previous: None,
             on_storage: Some(&print_capacity),
         },
-        &mut progress(&plan.ugsys_name),
-        &mut flashing,
+        &mut progress(1, &plan.ugsys_name),
+        &mut flashing(1),
     )
     .map_err(|e| with_next_step(e, &bus))?;
-    report(end);
+    phase_end(1, end);
     // Without an observed `done` nothing is continued automatically.
     flash::require_done(end)?;
 
-    out!("      device released; waiting for a freshly enumerated stage-2 gadget");
+    if report::verbose() {
+        out!("      device released; waiting for a freshly enumerated stage-2 gadget");
+    } else {
+        out!("Waiting for the camera to restart...");
+    }
     let stage2 = transition
         .wait_next_gadget(&bus, &gadget)
         .map_err(|e| with_next_step(e, &bus))?;
-    out!(
-        "      stage 2 gadget at bus{} dev{}",
-        stage2.busnum,
-        stage2.devnum
-    );
+    if report::verbose() {
+        out!(
+            "      stage 2 gadget at bus{} dev{}",
+            stage2.busnum,
+            stage2.devnum
+        );
+    }
     phase2(
         &plan,
         transition,
@@ -316,11 +337,15 @@ fn resume2(
     let bus = SysBus;
     // Only looks at sysfs; if nothing is there, there is nothing to resume and no prompt.
     let gadget = bus.gadget().ok_or(Error::NoGadget)?;
-    out!(
-        "resume: phase 2 only, on the gadget at bus{} dev{} (must report the stage-2 storage)",
-        gadget.busnum,
-        gadget.devnum
-    );
+    if report::verbose() {
+        out!(
+            "resume: phase 2 only, on the gadget at bus{} dev{} (must report the stage-2 storage)",
+            gadget.busnum,
+            gadget.devnum
+        );
+    } else {
+        out!("Resuming at phase 2 of 2 on the camera that is already in update mode.");
+    }
     require_risk_flag("resume2", understood)?;
     let usb_path = gadget.usb_path().ok_or_else(|| {
         Error::Invalid(format!(
@@ -343,11 +368,15 @@ fn phase2(
     previous: Option<&obsbot4linux_updater::usbfs::Gadget>,
     lease: Option<&mut Lease>,
 ) -> Result<()> {
-    out!(
-        "[6/7] phase 2: send {} ({} bytes), poll until done",
-        plan.firmware_name,
-        plan.firmware.len()
-    );
+    if report::verbose() {
+        out!(
+            "[6/7] phase 2: send {} ({} bytes), poll until done",
+            plan.firmware_name,
+            plan.firmware.len()
+        );
+    } else {
+        out!("Phase 2 of 2: installing the firmware...");
+    }
     let end = flash::send_phase(
         stage2,
         &PhaseJob {
@@ -360,12 +389,16 @@ fn phase2(
             previous,
             on_storage: Some(&print_capacity),
         },
-        &mut progress(&plan.firmware_name),
-        &mut flashing,
+        &mut progress(2, &plan.firmware_name),
+        &mut flashing(2),
     )?;
-    report(end);
+    phase_end(2, end);
 
-    out!("[7/7] waiting for the camera to return as a webcam");
+    if report::verbose() {
+        out!("[7/7] waiting for the camera to return as a webcam");
+    } else {
+        out!("Waiting for the camera to come back as a webcam...");
+    }
     if let Err(e) = transition.wait_webcam(bus) {
         // Say what the flash itself did; the missing webcam is a separate problem.
         err!(
@@ -379,61 +412,64 @@ fn phase2(
         && let Err(why) = lease.check_before_status(lease::webcam_usb_path().as_deref())
     {
         out!(
-            "done; flash result: {}. Camera is back. Status read skipped: {why}; check the \
-             camera with `obsbot4linux status`",
-            flash::flash_result(end)
+            "{} Status read skipped: {why}; check the camera with `obsbot4linux status`",
+            flash::result_line(end, &plan.version, report::verbose())
         );
         return Ok(());
     }
     let status = Xu::open().and_then(|x| x.status());
-    out!("{}", flash::completion_report(end, &status));
+    out!(
+        "{}",
+        flash::completion_report(end, &status, &plan.version, report::verbose())
+    );
     Ok(())
 }
 
+/// The camera's storage figures are protocol detail: only with `--verbose`.
 fn print_capacity(info: &StorageInfo) {
-    out!(
-        "      gadget storage: MaxCapacity {} bytes, free {} bytes",
-        info.max_capacity,
-        info.free_space
-    );
+    if report::verbose() {
+        out!(
+            "      gadget storage: MaxCapacity {} bytes, free {} bytes",
+            info.max_capacity,
+            info.free_space
+        );
+    }
 }
 
-fn progress(name: &str) -> impl FnMut(usize, usize) + use<> {
-    let name = name.to_owned();
+fn progress(phase: u8, name: &str) -> impl FnMut(usize, usize) + use<> {
+    let mut meter = SendMeter::new(
+        phase,
+        name,
+        std::io::stderr().is_terminal(),
+        report::verbose(),
+    );
+    let start = Instant::now();
     move |sent, total| {
-        err_inline!(
-            "\r      sending {name}: {:6.1}/{:6.1} MB ({}%)",
-            sent as f64 / 1048576.0,
-            total as f64 / 1048576.0,
-            100 * sent / total
-        );
-        if sent >= total {
-            err!();
+        if let Some(text) = meter.update(sent, total, start.elapsed().as_secs()) {
+            err_inline!("{text}");
         }
     }
 }
 
-fn flashing(secs: u64, event: &PollEvent) {
-    let what = match event {
-        PollEvent::Done => "done".to_owned(),
-        PollEvent::Busy(b) => format!("busy {}", hex_prefix(b)),
-        PollEvent::MtpError(code) => format!("MTP error response {code:#06x} (still polling)"),
-        PollEvent::NoAnswer(_) => "no answer (still polling)".to_owned(),
-        PollEvent::Gone => "device gone".to_owned(),
-    };
-    err_inline!("\r      flashing... {secs}s: {what}          ");
+fn flashing(phase: u8) -> impl FnMut(u64, &obsbot4linux_updater::mtp::PollEvent) + use<> {
+    let mut meter = PollMeter::new(phase, std::io::stderr().is_terminal(), report::verbose());
+    move |secs, event| {
+        if let Some(text) = meter.update(secs, event) {
+            err_inline!("{text}");
+        }
+    }
 }
 
-fn report(end: PollEnd) {
-    err!();
+fn phase_end(phase: u8, end: PollEnd) {
+    // Ends the in-place poll line; off a terminal the meter already ended its line.
+    if std::io::stderr().is_terminal() || report::verbose() {
+        err!();
+    }
     match end {
-        PollEnd::Done => out!("      flash reported: done"),
+        PollEnd::Done if report::verbose() => out!("      flash reported: done"),
+        PollEnd::Done => out!("Phase {phase} of 2 done."),
         PollEnd::DeviceGone => out!(
             "      !! the device vanished before it reported done; completion was NOT observed"
         ),
     }
-}
-
-fn hex_prefix(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
