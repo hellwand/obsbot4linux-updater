@@ -1,6 +1,6 @@
 [package]
 name = "obsbot4linux-updater"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Linux firmware updater for the OBSBOT Tiny 2 Lite (unofficial)"
