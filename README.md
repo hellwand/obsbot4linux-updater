@@ -39,7 +39,7 @@ The packages install `/usr/bin/obsbot4linux-updater` and the udev rule
 camera, or run `sudo udevadm control --reload && sudo udevadm trigger`, for the rule to apply.
 From the tarball, put the binary on your `PATH` and install the rule by hand (below).
 
-Build from source (a Rust toolchain with edition 2024 support, 1.85 or newer), then install the udev rule by hand:
+Build from source (a Rust toolchain with 1.88 or newer), then install the udev rule by hand:
 
 ```sh
 cargo build --release --locked      # target/release/obsbot4linux-updater
@@ -101,6 +101,9 @@ tarball or a source build, install it with
 `sudo install -m 644 70-obsbot-usbfs.rules /etc/udev/rules.d/`, then
 `sudo udevadm control --reload && sudo udevadm trigger`. Only the updater needs it;
 obsbot4linux works through `/dev/video0` without it.
+
+If you installed the rule by hand before using the packages, remove
+`/etc/udev/rules.d/70-obsbot-usbfs.rules`: a copy in `/etc` overrides the packaged one.
 
 ## Safety
 

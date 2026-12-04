@@ -2,7 +2,7 @@
 # Print the CHANGELOG.md section for a release tag (vX.Y.Z or X.Y.Z, or vX.Y.Z-rc.N for a
 # release candidate). Fails unless Cargo.toml has that version, packaging/arch/PKGBUILD has it
 # as Arch writes it (without the "-": 1.0.0rc.1) and CHANGELOG.md has a "## X.Y.Z" (or
-# "## [X.Y.Z]") heading with content below it. Used by the release workflow and ci.yml.
+# "## [X.Y.Z]") heading with content below it. Used by the release workflow.
 set -eu
 cd "$(dirname "$0")/.."
 

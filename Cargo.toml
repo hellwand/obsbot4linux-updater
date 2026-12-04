@@ -2,6 +2,7 @@
 name = "obsbot4linux-updater"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Linux firmware updater for the OBSBOT Tiny 2 Lite (unofficial)"
 repository = "https://github.com/hellwand/obsbot4linux-updater"
 authors = ["Thomas Kroll"]
