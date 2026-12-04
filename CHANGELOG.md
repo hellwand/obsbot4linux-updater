@@ -5,6 +5,10 @@ All notable changes to obsbot4linux-updater. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The flash warning and the timeout hints name "OBSBOT Center on Windows" as the recovery path (a VM with USB passthrough works) instead of one particular machine setup.
+
 ## [0.1.0-rc.1] - 2026-12-04
 
 First release candidate: installs official OBSBOT firmware on the Tiny 2 Lite from Linux, as

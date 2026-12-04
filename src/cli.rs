@@ -221,8 +221,8 @@ fn take_lease(socket: Option<&Path>, usb_path: &str) -> Result<Option<Lease>> {
 fn confirm(plan: &Plan, verb: &str) -> Result<()> {
     err_inline!(
         "\nWARNING: this flashes the camera over USB. A failure can brick it; no automatic\n\
-         recovery exists (OBSBOT Center in the Windows VM is the fallback). Only official\n\
-         firmware. The camera must stay connected and powered throughout.\n\n\
+         recovery exists (OBSBOT Center on Windows is the fallback; a VM with USB\n\
+         passthrough works). Only official firmware. The camera must stay connected and powered throughout.\n\n\
          Type EXACTLY '{verb} {}' to proceed: ",
         plan.firmware_name
     );

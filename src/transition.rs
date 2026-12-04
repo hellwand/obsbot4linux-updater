@@ -121,12 +121,12 @@ pub fn with_next_step(err: Error, bus: &dyn Bus) -> Error {
         Error::Timeout(m) if bus.gadget().is_some() => Error::Timeout(format!(
             "{m}. Next step: a gadget is on the bus; if it is the stage-2 one, run `obsbot4linux-updater \
              resume2 <firmware> <reference> --i-understand-the-risk` (it refuses a stage-1 \
-             gadget). If it is still stage 1 or does not respond, recover via OBSBOT Center in \
-             the Windows VM (README, Recovery)."
+             gadget). If it is still stage 1 or does not respond, recover via OBSBOT Center on \
+             Windows (README, Recovery)."
         )),
         Error::Timeout(m) => Error::Timeout(format!(
             "{m}. Next step: no gadget is on the bus. Replug the camera and recover via OBSBOT \
-             Center in the Windows VM (README, Recovery); `resume2` needs a present stage-2 gadget."
+             Center on Windows (README, Recovery); `resume2` needs a present stage-2 gadget."
         )),
         other => other,
     }
