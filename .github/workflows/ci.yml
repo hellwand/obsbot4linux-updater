@@ -1,0 +1,54 @@
+name: CI
+
+# Pull requests only: the required check must come from a pull request run.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Bump deliberately, a new clippy can bring new lints.
+  RUSTUP_TOOLCHAIN: "1.99.1"
+
+jobs:
+  fmt:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
+      - run: cargo fmt --check
+
+  clippy:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo test --locked
+
+  # The one check the main ruleset requires: every job must have succeeded.
+  required:
+    if: always()
+    needs: [fmt, clippy, test]
+    runs-on: ubuntu-22.04
+    env:
+      JOBS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.test.result }}
+    steps:
+      - run: |
+          echo "fmt/clippy/test=$JOBS"
+          test "$JOBS" = "success success success"

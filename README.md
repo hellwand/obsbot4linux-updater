@@ -1,0 +1,116 @@
+# obsbot4linux-updater
+
+Firmware updater for the OBSBOT Tiny 2 Lite on Linux, in Rust: it flashes an official OBSBOT
+firmware file without OBSBOT Center or Windows. It is the companion of
+[obsbot4linux](https://github.com/hellwand/obsbot4linux) (camera control), but a separate tool.
+
+**Unofficial.** This project is not affiliated with, endorsed by or supported by OBSBOT. Use it
+at your own risk: a failed flash can leave the camera unusable. It has been tested only on the
+Tiny 2 Lite with firmware 6.2.8.1. Other models and firmware versions are untested; do not use
+it on them.
+
+## Usage
+
+```
+obsbot4linux-updater build   <firmware.bin> <reference.ugsys> [out.ugsys]   # offline
+obsbot4linux-updater dry-run <firmware.bin> <reference.ugsys>               # offline, opens no device
+obsbot4linux-updater flash   <firmware.bin> <reference.ugsys> --i-understand-the-risk
+obsbot4linux-updater resume2 <firmware.bin> <reference.ugsys> --i-understand-the-risk   # phase 2 only
+```
+
+Build with `cargo build --release`; the binary is `target/release/obsbot4linux-updater`.
+
+- `<firmware.bin>`: an official OBSBOT `.bin`. `<reference.ugsys>`: OBSBOT Center's Ugsys
+  package of the same version (supplies the 0x2000-byte header; the payload and all
+  checksums come from the `.bin`). Neither file belongs in this repo. The `.bin` must carry
+  its official name (`<model>_<region>_<hw>_<version>_<release>.bin`); object names come from
+  the header strings, and a mislabelled file is refused. Region, hardware and release must
+  match the reference, and its UPDATERFS descriptor must describe this firmware.
+- `build` writes the phase-1 package; for 6.2.8.1 it is byte-identical to Center's.
+- `dry-run` validates both files, builds the package and prints the plan.
+- `flash` follows OBSBOT Center's operation sequence and timing (`src/flash.rs` has the
+  pauses, `src/transition.rs` the phase transitions). The flash runs in two phases: after
+  each, the status is polled (every 2 s in phase 1, 3 s in phase 2, 2 s timeout) until the
+  camera reports done; a timeout, empty read or MTP error is not completion. Then the tool
+  waits for the camera to re-enumerate and opens the new device (new bus/device address; the
+  old one is refused). Both phases print the gadget's capacity and check GetStorageInfo
+  before sending: free space must hold the file, phase 1 requires exactly the stage-1
+  capacity (50,331,648 bytes), phase 2 refuses it. Limits: `--phase1-cap` (180 s),
+  `--phase2-cap` (600 s), `--webcam-wait` (240 s); exceeding one is an error.
+- If phase 1 ends by the device vanishing without ever reporting done, the tool stops on
+  purpose. `resume2` then continues at phase 2 when a stage-2 gadget is present (flag plus
+  typed `resume2 <firmware name>`). It reads the gadget's storage and refuses one that looks
+  like stage 1; only use it after a flash stopped between the phases.
+- `build` and `dry-run` never open a USB or V4L2 device.
+
+### Interruption
+
+Ctrl-C is refused during `flash`/`resume2` (with a notice); Ctrl-Z, Ctrl-\ and a closed
+terminal (SIGHUP) are ignored, because stopping in the middle of a flash is the dangerous
+thing. SIGTERM is the emergency stop. Since Linux 5.17 the usbfs bulk ioctl waits killably,
+so it should take effect at once (likely; not verified); on an older kernel it waits for the
+transfer timeout (20 s). Never stop a run during send or poll unless you have to.
+
+### udev rule
+
+[`70-obsbot-usbfs.rules`](70-obsbot-usbfs.rules) gives the logged-in user usbfs access
+(`uaccess`) and keeps MTP, gphoto2 and udisks off the camera. Install it with
+`sudo install -m 644 70-obsbot-usbfs.rules /etc/udev/rules.d/`, then
+`sudo udevadm control --reload && sudo udevadm trigger`. Only the updater needs it;
+obsbot4linux works through `/dev/video0` without it.
+
+## Safety
+
+`flash` can brick the camera. It prints the plan, needs `--i-understand-the-risk`, and then
+the typed confirmation `flash <firmware name>`. Run `dry-run` first. Do not run
+`flash`/`resume2` unless you can afford a camera that does not come back and have read the
+recovery section below.
+
+## Pre-flight checklist
+
+1. Run `dry-run` with your two files; expect the plan with both file names and the timing
+   table, and no error.
+2. Have a way to recover ready: OBSBOT Center on Windows (a VM with USB passthrough works)
+   with the same firmware file. See Recovery.
+3. Stop everything else that talks to the camera: `systemctl --user stop
+   obsbot4linux.socket obsbot4linux.service` if you run obsbot4linux (a later release will
+   replace this step with a device lease), any desktop widget that starts it again, and
+   optionally `gvfs-mtp-volume-monitor.service`. Check that nothing holds the camera's
+   `/dev/video*` nodes (`fuser -v /dev/video*`).
+4. Block sleep and shutdown for the duration, for example
+   `systemd-inhibit --what=sleep:idle:shutdown --why="OBSBOT flash" sleep 3600`, and use a
+   stable power supply and a direct USB port (no hub).
+5. Optionally capture the USB traffic (`usbmon` and `tshark`) and run the tool under
+   `script -q -c "..." log.txt` to keep a record; do not pipe it through `tee`, the
+   confirmation prompt needs a real tty.
+6. Run `flash`, then type `flash <firmware name>` when asked, and keep the window visible.
+
+What to expect: the camera becomes an MTP gadget within seconds (limit 45 s); phase 1 sends
+about 13 MB and is done after roughly 10 s; the camera re-enumerates (about 20 s); phase 2
+sends about 92 MB and is done after roughly a minute; the webcam returns (limit 240 s) and a
+status block is printed. If the tool stops with a timeout before anything is sent, the camera
+is still a webcam and nothing has happened. Any other failure: do not retry blindly, keep
+the log, replug the camera and use the recovery below. Phase 2 stopping after phase 1 is
+what `resume2` is for.
+
+## Recovery
+
+Replug the camera, then run a manual firmware upgrade in OBSBOT Center on Windows (a VM with
+the camera passed through is enough). Stuck gadget states have so far recovered this way.
+
+## Development
+
+```
+OBSBOT_FW=/path/to/Obsbot_ty2lite_OA_E_PW103_6.2.8.1_release.bin \
+OBSBOT_UGSYS=/path/to/Ugsys_Obsbot_ty2lite_OA_E_PW103_6.2.8.1_release.bin \
+cargo test                   # offline suite
+cargo test -- --ignored      # oracle tests, need the two files above
+```
+
+The oracle tests (byte-identical package, real header names) are `#[ignore]`d with a reason
+and fail loudly if the variables are missing. Tests never use hardware. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE).

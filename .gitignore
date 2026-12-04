@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.bin
+*.ugsys
+captures/
+firmware/
+target/

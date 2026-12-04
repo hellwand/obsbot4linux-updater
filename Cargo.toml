@@ -1,0 +1,27 @@
+[package]
+name = "obsbot4linux-updater"
+version = "0.1.0"
+edition = "2024"
+description = "Linux firmware updater for the OBSBOT Tiny 2 Lite (unofficial)"
+repository = "https://github.com/hellwand/obsbot4linux-updater"
+authors = ["Thomas Kroll"]
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "obsbot4linux_updater"
+path = "src/lib.rs"
+
+[[bin]]
+name = "obsbot4linux-updater"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+md-5 = "0.10"
+nix = { version = "0.31", features = ["ioctl", "signal"] }
+thiserror = "2"
+
+[dev-dependencies]
+hex = "0.4"
