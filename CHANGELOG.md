@@ -5,6 +5,12 @@ All notable changes to obsbot4linux-updater. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-rc.1] - 2026-12-04
+
+First release candidate: installs official OBSBOT firmware on the Tiny 2 Lite from Linux, as
+packages for Arch, Debian/Ubuntu and Fedora (x86_64 and aarch64). Works on its own; with
+obsbot4linux 1.3.0 or newer running, the daemon lends the camera to the updater for the flash.
+
 ### Added
 
 - `build`, `dry-run`, `flash` and `resume2` for the OBSBOT Tiny 2 Lite (tested with firmware 6.2.8.1): builds the phase-1 package from an official `.bin` and its reference `.ugsys`, and flashes in two phases in OBSBOT Center's sequence and timing.

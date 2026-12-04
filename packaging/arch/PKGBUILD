@@ -3,7 +3,7 @@
 pkgname=obsbot4linux-updater
 # Cargo.toml's version, with the "-" of a pre-release dropped (1.0.0-rc.1 is 1.0.0rc.1, which
 # vercmp sorts before 1.0.0); scripts/changelog-section.sh fails the release unless they match.
-pkgver=0.1.0
+pkgver=0.1.0rc.1
 pkgrel=1
 pkgdesc='Firmware updater for the OBSBOT Tiny 2 Lite on Linux (unofficial)'
 arch=('x86_64' 'aarch64')
