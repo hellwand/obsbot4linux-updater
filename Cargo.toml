@@ -21,7 +21,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1"
 md-5 = "0.10"
-nix = { version = "0.31", features = ["ioctl", "signal", "user"] }
+nix = { version = "0.32", features = ["ioctl", "signal", "user"] }
 obsbot-proto = { git = "https://github.com/hellwand/obsbot4linux", tag = "v1.3.0" }
 thiserror = "2"
 
