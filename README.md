@@ -78,7 +78,7 @@ recovery section below.
    daemon running the updater refuses and tells you to update it or stop
    `obsbot4linux.socket` and `obsbot4linux.service`; with no daemon running it goes on
    without a lease. Optionally stop `gvfs-mtp-volume-monitor.service`. Check that nothing
-   else holds the camera's `/dev/video*` nodes (`fuser -v /dev/video*`).
+   other than obsbot4linuxd holds the camera's `/dev/video*` nodes (`fuser -v /dev/video*`).
 4. Block sleep and shutdown for the duration, for example
    `systemd-inhibit --what=sleep:idle:shutdown --why="OBSBOT flash" sleep 3600`, and use a
    stable power supply and a direct USB port (no hub).

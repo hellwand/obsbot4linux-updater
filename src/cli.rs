@@ -198,8 +198,8 @@ fn require_risk_flag(verb: &str, understood: bool) -> Result<()> {
 
 /// The lease on the camera's USB path, taken before the typed confirmation so that a refusal
 /// shows before the user types the phrase. `None`: no daemon, nothing to lease from.
-fn take_lease(usb_path: &str) -> Result<Option<Lease>> {
-    match lease::acquire(lease::socket_path().as_deref(), usb_path)? {
+fn take_lease(socket: Option<&Path>, usb_path: &str) -> Result<Option<Lease>> {
+    match lease::acquire(socket, usb_path)? {
         Outcome::Held(lease) => {
             out!("lease held on {}", lease.path());
             Ok(Some(*lease))
@@ -243,11 +243,13 @@ fn flash(
     let node = trigger::webcam_node().ok_or(Error::NoCamera)?;
     let usb_path = lease::usb_path_of_video(&node, Path::new("/sys/class/video4linux"))
         .ok_or_else(|| Error::Invalid(format!("cannot find the USB path of {}", node.display())))?;
-    let mut lease = take_lease(&usb_path)?;
+    let socket = lease::socket_path();
+    let mut lease = take_lease(socket.as_deref(), &usb_path)?;
     confirm(&plan, "flash")?;
     let _no_ctrl_c = SigintGuard::install()?;
-    if let Some(lease) = lease.as_mut() {
-        lease.check_before_trigger()?;
+    match lease.as_mut() {
+        Some(lease) => lease.check_before_trigger()?,
+        None => lease::check_still_no_daemon(socket.as_deref())?,
     }
 
     let bus = SysBus;
@@ -326,7 +328,7 @@ fn resume2(
             gadget.sysfs.display()
         ))
     })?;
-    let mut lease = take_lease(usb_path)?;
+    let mut lease = take_lease(lease::socket_path().as_deref(), usb_path)?;
     confirm(&plan, "resume2")?;
     let _no_ctrl_c = SigintGuard::install()?;
     std::thread::sleep(transition.session_delay);

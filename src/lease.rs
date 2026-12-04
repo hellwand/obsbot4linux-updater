@@ -9,10 +9,11 @@
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use obsbot_proto::client::{Client, ClientError};
-use obsbot_proto::{ErrorCode, Hello, SOCKET_NAME};
+use obsbot_proto::{ErrorCode, Hello, SOCKET_ENV, SOCKET_NAME};
 
 use crate::error::{Error, Result};
 
@@ -23,11 +24,38 @@ pub const CLIENT_NAME: &str = concat!("obsbot4linux-updater ", env!("CARGO_PKG_V
 const OLD_DAEMON_HINT: &str =
     "update obsbot4linux to 1.3.0, or stop obsbot4linux.socket and obsbot4linux.service";
 
-/// The daemon's socket: `$OBSBOT4LINUX_SOCKET`, else `$XDG_RUNTIME_DIR/obsbot4linux.sock`;
-/// under `sudo`, where neither is usually set, the invoking user's runtime directory. `None`
-/// when none of these can be found.
+/// The daemon's socket, from the process environment. See [`socket_path_from`].
 pub fn socket_path() -> Option<PathBuf> {
-    obsbot_proto::socket_path().or_else(|| sudo_socket(std::env::var_os("SUDO_UID")))
+    socket_path_from(
+        std::env::var_os(SOCKET_ENV),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os("SUDO_UID"),
+        nix::unistd::geteuid().is_root(),
+    )
+}
+
+/// The daemon's socket: `$OBSBOT4LINUX_SOCKET` if set; else, when running as root under
+/// `sudo`, the invoking user's runtime directory `/run/user/$SUDO_UID` (ahead of
+/// `$XDG_RUNTIME_DIR`, which `sudo -i` may set to root's own `/run/user/0`); else
+/// `$XDG_RUNTIME_DIR/obsbot4linux.sock`; else `/run/user/$SUDO_UID`. `None` when none of these
+/// can be found.
+fn socket_path_from(
+    socket_env: Option<OsString>,
+    xdg_runtime_dir: Option<OsString>,
+    sudo_uid: Option<OsString>,
+    euid_is_root: bool,
+) -> Option<PathBuf> {
+    if let Some(path) = socket_env.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let sudo = sudo_socket(sudo_uid);
+    if euid_is_root && sudo.is_some() {
+        return sudo;
+    }
+    xdg_runtime_dir
+        .filter(|d| !d.is_empty())
+        .map(|dir| PathBuf::from(dir).join(SOCKET_NAME))
+        .or(sudo)
 }
 
 /// `/run/user/<uid>/obsbot4linux.sock` for a numeric `SUDO_UID`.
@@ -77,6 +105,12 @@ pub fn acquire(socket: Option<&Path>, path: &str) -> Result<Outcome> {
                 socket.display()
             )));
         }
+        Err(ClientError::Connect { source, .. }) => {
+            return Err(Error::Lease(format!(
+                "cannot connect to the obsbot4linux daemon at {}: {source}",
+                socket.display()
+            )));
+        }
         Err(e @ (ClientError::OldDaemon | ClientError::Protocol { .. })) => {
             return Err(Error::Lease(format!("{e}; {OLD_DAEMON_HINT}")));
         }
@@ -101,6 +135,22 @@ pub fn acquire(socket: Option<&Path>, path: &str) -> Result<Outcome> {
     };
     lease.take()?;
     Ok(Outcome::Held(Box::new(lease)))
+}
+
+/// Right before the trigger when no lease was taken because no daemon answered: if one
+/// answers at `socket` now, it may read the camera during the flash, so stop. Nothing has been
+/// sent yet. Only connects; sends nothing.
+pub fn check_still_no_daemon(socket: Option<&Path>) -> Result<()> {
+    if let Some(socket) = socket
+        && UnixStream::connect(socket).is_ok()
+    {
+        return Err(Error::Stopped(format!(
+            "an obsbot4linux daemon now answers at {}; nothing was sent to the camera, run \
+             the updater again to take a lease",
+            socket.display()
+        )));
+    }
+    Ok(())
 }
 
 impl Lease {
@@ -429,6 +479,37 @@ mod tests {
         ));
     }
 
+    /// A socket we may not connect to hides a daemon that may hold the camera: refuse, and
+    /// say why rather than blaming hello.
+    #[test]
+    fn a_socket_without_permission_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        if nix::unistd::geteuid().is_root() {
+            return; // root ignores the file mode
+        }
+        let dir = temp_dir();
+        let socket = dir.0.join("obsbot4linux.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let m = refusal(acquire(Some(&socket), PATH));
+        assert!(m.contains("cannot connect"), "{m}");
+    }
+
+    /// A daemon that appeared after "no daemon" (socket activation, a login) could read the
+    /// camera during the flash: stop before the trigger.
+    #[test]
+    fn a_daemon_that_appears_before_the_trigger_stops() {
+        let dir = temp_dir();
+        let socket = dir.0.join("obsbot4linux.sock");
+        assert!(check_still_no_daemon(None).is_ok());
+        assert!(check_still_no_daemon(Some(&socket)).is_ok());
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert!(matches!(
+            check_still_no_daemon(Some(&socket)),
+            Err(Error::Stopped(m)) if m.contains("now answers")
+        ));
+    }
+
     /// The updater must work standalone: without any way to find a socket it goes on.
     #[test]
     fn no_socket_path_goes_on_without_a_lease() {
@@ -436,6 +517,44 @@ mod tests {
             acquire(None, PATH),
             Ok(Outcome::NoDaemon(m)) if m.contains("could not locate")
         ));
+    }
+
+    /// `sudo -i` on Debian/Ubuntu sets XDG_RUNTIME_DIR to root's /run/user/0, where no
+    /// daemon runs; the user's daemon holding the camera must still be found.
+    #[test]
+    fn as_root_under_sudo_the_invoking_user_beats_xdg_runtime_dir() {
+        let at = |dir: &str| Some(PathBuf::from(dir).join(SOCKET_NAME));
+        assert_eq!(
+            socket_path_from(None, Some("/run/user/0".into()), Some("1000".into()), true),
+            at("/run/user/1000")
+        );
+        // OBSBOT4LINUX_SOCKET still wins.
+        assert_eq!(
+            socket_path_from(Some("/x/s".into()), None, Some("1000".into()), true),
+            Some(PathBuf::from("/x/s"))
+        );
+        // Not root: XDG_RUNTIME_DIR is the user's own; SUDO_UID only as the last resort.
+        assert_eq!(
+            socket_path_from(
+                None,
+                Some("/run/user/1001".into()),
+                Some("1000".into()),
+                false
+            ),
+            at("/run/user/1001")
+        );
+        assert_eq!(
+            socket_path_from(None, None, Some("1000".into()), false),
+            at("/run/user/1000")
+        );
+        assert_eq!(
+            socket_path_from(None, Some("/run/user/0".into()), None, true),
+            at("/run/user/0")
+        );
+        assert_eq!(
+            socket_path_from(Some("".into()), Some("".into()), None, true),
+            None
+        );
     }
 
     /// Under sudo the invoking user's daemon is found in that user's runtime directory.
