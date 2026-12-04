@@ -205,6 +205,12 @@ impl Gadget {
         num("busnum") == Some(self.busnum) && num("devnum") == Some(self.devnum)
     }
 
+    /// The USB path (`"3-2.1"`): the name of its sysfs directory. The lease for `resume2` is
+    /// taken on it.
+    pub fn usb_path(&self) -> Option<&str> {
+        self.sysfs.file_name()?.to_str()
+    }
+
     pub fn node(&self) -> PathBuf {
         PathBuf::from(format!(
             "/dev/bus/usb/{:03}/{:03}",

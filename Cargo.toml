@@ -21,6 +21,7 @@ clap = { version = "4", features = ["derive"] }
 crc32fast = "1"
 md-5 = "0.10"
 nix = { version = "0.31", features = ["ioctl", "signal"] }
+obsbot-proto = { git = "https://github.com/hellwand/obsbot4linux", tag = "v1.3.0-rc.1" }
 thiserror = "2"
 
 [dev-dependencies]

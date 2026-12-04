@@ -13,6 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use obsbot4linux_updater::error::{Error, Result};
 use obsbot4linux_updater::flash::{self, PhaseJob, Plan, Stage};
 use obsbot4linux_updater::interrupt::SigintGuard;
+use obsbot4linux_updater::lease::{self, Lease, Outcome};
 use obsbot4linux_updater::mtp::{PollEnd, PollEvent, StorageInfo};
 use obsbot4linux_updater::transition::{Bus, SysBus, Transition, with_next_step};
 use obsbot4linux_updater::trigger::{self, Xu};
@@ -184,14 +185,35 @@ fn dry_run(firmware: &Path, reference: &Path, transition: &Transition) -> Result
     Ok(())
 }
 
-/// The safety gate shared by every command that talks to the camera: the flag, then the
-/// exact typed phrase `<verb> <firmware name>`.
-fn confirm(plan: &Plan, verb: &str, understood: bool) -> Result<()> {
+/// The first safety gate of every command that talks to the camera: the flag. Checked before
+/// the lease, so a run without it does not disturb the daemon.
+fn require_risk_flag(verb: &str, understood: bool) -> Result<()> {
     if !understood {
         return Err(Error::Invalid(format!(
             "refusing to {verb} without --i-understand-the-risk"
         )));
     }
+    Ok(())
+}
+
+/// The lease on the camera's USB path, taken before the typed confirmation so that a refusal
+/// shows before the user types the phrase. `None`: no daemon, nothing to lease from.
+fn take_lease(usb_path: &str) -> Result<Option<Lease>> {
+    match lease::acquire(lease::socket_path().as_deref(), usb_path)? {
+        Outcome::Held(lease) => {
+            out!("lease held on {}", lease.path());
+            Ok(Some(*lease))
+        }
+        Outcome::NoDaemon(why) => {
+            out!("{why}");
+            Ok(None)
+        }
+    }
+}
+
+/// The second safety gate, after [`require_risk_flag`]: the exact typed phrase
+/// `<verb> <firmware name>`.
+fn confirm(plan: &Plan, verb: &str) -> Result<()> {
     err_inline!(
         "\nWARNING: this flashes the camera over USB. A failure can brick it; no automatic\n\
          recovery exists (OBSBOT Center in the Windows VM is the fallback). Only official\n\
@@ -216,8 +238,17 @@ fn flash(
 ) -> Result<()> {
     let plan = Plan::load(firmware, reference)?;
     print_plan(&plan, transition);
-    confirm(&plan, "flash", understood)?;
+    require_risk_flag("flash", understood)?;
+    // Only reads /dev/v4l and sysfs links; sends nothing to the camera.
+    let node = trigger::webcam_node().ok_or(Error::NoCamera)?;
+    let usb_path = lease::usb_path_of_video(&node, Path::new("/sys/class/video4linux"))
+        .ok_or_else(|| Error::Invalid(format!("cannot find the USB path of {}", node.display())))?;
+    let mut lease = take_lease(&usb_path)?;
+    confirm(&plan, "flash")?;
     let _no_ctrl_c = SigintGuard::install()?;
+    if let Some(lease) = lease.as_mut() {
+        lease.check_before_trigger()?;
+    }
 
     let bus = SysBus;
     out!("[1/7] trigger -> MTP gadget mode");
@@ -259,7 +290,14 @@ fn flash(
         stage2.busnum,
         stage2.devnum
     );
-    phase2(&plan, transition, &bus, &stage2, Some(&gadget))
+    phase2(
+        &plan,
+        transition,
+        &bus,
+        &stage2,
+        Some(&gadget),
+        lease.as_mut(),
+    )
 }
 
 /// Continue at phase 2 on the stage-2 gadget that is present right now. The gadget is only
@@ -281,10 +319,18 @@ fn resume2(
         gadget.busnum,
         gadget.devnum
     );
-    confirm(&plan, "resume2", understood)?;
+    require_risk_flag("resume2", understood)?;
+    let usb_path = gadget.usb_path().ok_or_else(|| {
+        Error::Invalid(format!(
+            "cannot find the USB path of {}",
+            gadget.sysfs.display()
+        ))
+    })?;
+    let mut lease = take_lease(usb_path)?;
+    confirm(&plan, "resume2")?;
     let _no_ctrl_c = SigintGuard::install()?;
     std::thread::sleep(transition.session_delay);
-    phase2(&plan, transition, &bus, &gadget, None)
+    phase2(&plan, transition, &bus, &gadget, None, lease.as_mut())
 }
 
 fn phase2(
@@ -293,6 +339,7 @@ fn phase2(
     bus: &dyn Bus,
     stage2: &obsbot4linux_updater::usbfs::Gadget,
     previous: Option<&obsbot4linux_updater::usbfs::Gadget>,
+    lease: Option<&mut Lease>,
 ) -> Result<()> {
     out!(
         "[6/7] phase 2: send {} ({} bytes), poll until done",
@@ -324,6 +371,17 @@ fn phase2(
             flash::flash_result(end)
         );
         return Err(e);
+    }
+    // The status read talks to the camera: only under the lease, if there is one.
+    if let Some(lease) = lease
+        && let Err(why) = lease.check_before_status(lease::webcam_usb_path().as_deref())
+    {
+        out!(
+            "done; flash result: {}. Camera is back. Status read skipped: {why}; check the \
+             camera with `obsbot4linux status`",
+            flash::flash_result(end)
+        );
+        return Ok(());
     }
     let status = Xu::open().and_then(|x| x.status());
     out!("{}", flash::completion_report(end, &status));

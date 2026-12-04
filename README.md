@@ -72,11 +72,13 @@ recovery section below.
    table, and no error.
 2. Have a way to recover ready: OBSBOT Center on Windows (a VM with USB passthrough works)
    with the same firmware file. See Recovery.
-3. Stop everything else that talks to the camera: `systemctl --user stop
-   obsbot4linux.socket obsbot4linux.service` if you run obsbot4linux (a later release will
-   replace this step with a device lease), any desktop widget that starts it again, and
-   optionally `gvfs-mtp-volume-monitor.service`. Check that nothing holds the camera's
-   `/dev/video*` nodes (`fuser -v /dev/video*`).
+3. Stop everything else that talks to the camera. Stopping obsbot4linux is not needed with
+   obsbot4linux 1.3 or newer: before the typed confirmation the updater takes a device lease
+   from its daemon, which then leaves the camera alone until the updater exits. With an older
+   daemon running the updater refuses and tells you to update it or stop
+   `obsbot4linux.socket` and `obsbot4linux.service`; with no daemon running it goes on
+   without a lease. Optionally stop `gvfs-mtp-volume-monitor.service`. Check that nothing
+   else holds the camera's `/dev/video*` nodes (`fuser -v /dev/video*`).
 4. Block sleep and shutdown for the duration, for example
    `systemd-inhibit --what=sleep:idle:shutdown --why="OBSBOT flash" sleep 3600`, and use a
    stable power supply and a direct USB port (no hub).

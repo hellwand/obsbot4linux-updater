@@ -6,6 +6,7 @@ pub mod clock;
 pub mod error;
 pub mod flash;
 pub mod interrupt;
+pub mod lease;
 pub mod mtp;
 pub mod transition;
 pub mod trigger;

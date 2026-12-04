@@ -26,6 +26,8 @@ pub enum Error {
     NoCamera,
     #[error("no camera in MTP gadget mode found")]
     NoGadget,
+    #[error("device lease: {0}")]
+    Lease(String),
 }
 
 impl Error {
