@@ -9,6 +9,43 @@ at your own risk: a failed flash can leave the camera unusable. It has been test
 Tiny 2 Lite with firmware 6.2.8.1. Other models and firmware versions are untested; do not use
 it on them.
 
+## Install
+
+Download a package from the [releases](https://github.com/hellwand/obsbot4linux-updater/releases)
+(x86_64 and aarch64; `SHA256SUMS` lists the checksums), then install it, with `VER` set to the
+release's version (for example `VER=0.1.0`):
+
+```sh
+sudo apt install ./obsbot4linux-updater_${VER}_amd64.deb             # Debian, Ubuntu (arm64 too)
+sudo dnf install ./obsbot4linux-updater-$VER-1.x86_64.rpm            # Fedora, openSUSE: zypper install
+sudo pacman -U obsbot4linux-updater-$VER-1-x86_64.pkg.tar.zst        # Arch Linux, Arch Linux ARM (aarch64)
+tar -xzf obsbot4linux-updater-$VER-x86_64-linux.tar.gz               # tarball, see below
+```
+
+Check the download first. The checksum and the build provenance attestation (made by the
+release workflow) tie the file to this repository's workflow run:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify obsbot4linux-updater-$VER-1-x86_64.pkg.tar.zst --repo hellwand/obsbot4linux-updater
+```
+
+The Arch package of a release candidate is named without the "-" (`0.1.0rc.1`). The deb, rpm
+and tarball binaries need glibc 2.34 or newer (Debian 12, Ubuntu 22.04, Fedora 35, RHEL 9 or
+openSUSE Leap 15.6 and newer); the Arch package is built on current Arch.
+
+The packages install `/usr/bin/obsbot4linux-updater` and the udev rule
+`/usr/lib/udev/rules.d/70-obsbot-usbfs.rules` (see below). They run no script: replug the
+camera, or run `sudo udevadm control --reload && sudo udevadm trigger`, for the rule to apply.
+From the tarball, put the binary on your `PATH` and install the rule by hand (below).
+
+Build from source (a Rust toolchain with edition 2024 support, 1.85 or newer), then install the udev rule by hand:
+
+```sh
+cargo build --release --locked      # target/release/obsbot4linux-updater
+cd packaging/arch && makepkg -si    # Arch package of the committed HEAD
+```
+
 ## Usage
 
 ```
@@ -17,8 +54,6 @@ obsbot4linux-updater dry-run <firmware.bin> <reference.ugsys>               # of
 obsbot4linux-updater flash   <firmware.bin> <reference.ugsys> --i-understand-the-risk
 obsbot4linux-updater resume2 <firmware.bin> <reference.ugsys> --i-understand-the-risk   # phase 2 only
 ```
-
-Build with `cargo build --release`; the binary is `target/release/obsbot4linux-updater`.
 
 - `<firmware.bin>`: an official OBSBOT `.bin`. `<reference.ugsys>`: OBSBOT Center's Ugsys
   package of the same version (supplies the 0x2000-byte header; the payload and all
@@ -61,7 +96,8 @@ transfer timeout (20 s). Never stop a run during send or poll unless you have to
 ### udev rule
 
 [`70-obsbot-usbfs.rules`](70-obsbot-usbfs.rules) gives the logged-in user usbfs access
-(`uaccess`) and keeps MTP, gphoto2 and udisks off the camera. Install it with
+(`uaccess`) and keeps MTP, gphoto2 and udisks off the camera. The packages install it; for a
+tarball or a source build, install it with
 `sudo install -m 644 70-obsbot-usbfs.rules /etc/udev/rules.d/`, then
 `sudo udevadm control --reload && sudo udevadm trigger`. Only the updater needs it;
 obsbot4linux works through `/dev/video0` without it.

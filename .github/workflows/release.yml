@@ -1,0 +1,417 @@
+name: Release
+
+# A tag push builds and publishes the release. A pull request that touches the release path
+# runs the same build jobs as a dry run: nothing is published, release is skipped and verify
+# checks the toolchain and the CHANGELOG section of the Cargo.toml version.
+# workflow_dispatch is a dry run of the tag checks on `sha` (default: the head of the ref):
+# on main and green as a pull request. It builds, publishes and deploys nothing.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Dry run: the commit to check (default: the head of the ref). Publishes nothing."
+        required: false
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - scripts/**
+      - 70-obsbot-usbfs.rules
+      - Cargo.toml
+      - Cargo.lock
+      - README.md
+      - CHANGELOG.md
+      - LICENSE
+      - renovate.json
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Toolchain of the test, binary, deb and rpm jobs (the arch jobs build with the Rust of the
+  # Arch container); verify fails unless ci.yml pins the same.
+  RUSTUP_TOOLCHAIN: "1.99.1"
+
+jobs:
+  # The version without "v": from the tag, on a pull request from Cargo.toml.
+  version:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      ver: ${{ steps.ver.outputs.ver }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: ver
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            ver=${GITHUB_REF_NAME#v}
+          else
+            ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          fi
+          test -n "$ver"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+
+  # Fails at once unless the tagged commit is on main, was green as a pull request (scripts/release-green.sh), Cargo.toml, PKGBUILD and
+  # CHANGELOG.md match the tag and ci.yml tests with the same toolchain. On a pull request it
+  # checks the toolchain and the section of the Cargo.toml version, so a release commit is checked
+  # before its tag exists. The job itself must not be skipped: GitHub then skips every job that
+  # depends on it, directly or not.
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # the run behind the required check
+      checks: read # the required check run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The guard runs from this checkout and is given the commit to check: a dry run's commit
+      # can be older than the guard.
+      - if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          sha=$(git rev-parse --verify --quiet "$SHA^{commit}") || {
+            echo "release refused: $SHA is not a commit" >&2
+            exit 1
+          }
+          # Every release comes from main (CONTRIBUTING.md).
+          branches=origin/main
+          on=
+          for branch in $branches; do
+            if git merge-base --is-ancestor "$sha" "$branch" 2>/dev/null; then on=$branch; fi
+          done
+          [ -n "$on" ] || {
+            echo "release refused: $sha is not on ${branches//origin\//}" >&2
+            exit 1
+          }
+          scripts/release-green.sh "$sha"
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: scripts/changelog-section.sh "$GITHUB_REF_NAME" > /dev/null
+      - if: github.event_name == 'pull_request'
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if grep -Eq "^## \[?$ver\]?( |$)" CHANGELOG.md; then
+            scripts/changelog-section.sh "v$ver" > /dev/null
+          else
+            # the version is not released yet: its notes are still under [Unreleased]
+            grep -q '^## \[Unreleased\]' CHANGELOG.md
+            pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+            [ "$pkgver" = "$(printf '%s' "$ver" | tr -d -)" ]
+            echo "::notice::CHANGELOG.md has no section for $ver yet (notes are under [Unreleased])"
+          fi
+      - run: |
+          grep -qxF -e "  RUSTUP_TOOLCHAIN: '$RUSTUP_TOOLCHAIN'" \
+            -e "  RUSTUP_TOOLCHAIN: \"$RUSTUP_TOOLCHAIN\"" .github/workflows/ci.yml
+
+  # The fmt, clippy and test steps of ci.yml. Skipped on a dry run, and with it every
+  # build job below.
+  test:
+    needs: verify
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          --component rustfmt --component clippy --no-self-update
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  # One job per package format and architecture: a failure reruns only that job.
+  binary:
+    needs: [version, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --release --locked
+      - name: Build tarball
+        env:
+          ARCH: ${{ matrix.arch }}
+          VER: ${{ needs.version.outputs.ver }}
+        run: |
+          ver=$VER
+          mkdir dist
+          dir=obsbot4linux-updater-$ver-$ARCH-linux
+          mkdir -p "$dir/udev"
+          cp target/release/obsbot4linux-updater "$dir"
+          cp 70-obsbot-usbfs.rules "$dir/udev"
+          cp README.md CHANGELOG.md LICENSE "$dir"
+          tar -czf "dist/$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-tarball-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+      # deb and rpm package exactly these binaries.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.arch }}
+          path: |
+            target/release/obsbot4linux-updater
+          if-no-files-found: error
+
+  deb:
+    needs: [version, binary]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            deb: amd64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+            deb: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo install --locked cargo-deb@3.8.0
+      - run: sudo apt-get install -y --no-install-recommends dpkg-dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.arch }}
+          path: target/release
+      - name: Build deb
+        env:
+          DEB: ${{ matrix.deb }}
+          VER: ${{ needs.version.outputs.ver }}
+        run: |
+          ver=$VER
+          mkdir dist
+          # no rebuild: package the binaries from the binary job (artifacts drop the mode)
+          chmod +x target/release/obsbot4linux-updater
+          cargo deb --no-build --deb-revision "" -o "dist/obsbot4linux-updater_${ver}_$DEB.deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-deb-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  rpm:
+    needs: [version, binary]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo install --locked cargo-generate-rpm@0.21.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.arch }}
+          path: target/release
+      - name: Build rpm
+        env:
+          ARCH: ${{ matrix.arch }}
+          VER: ${{ needs.version.outputs.ver }}
+        run: |
+          ver=$VER
+          mkdir dist
+          chmod +x target/release/obsbot4linux-updater
+          # RPM allows no "-" in a version: 1.0.0-rc.1 is 1.0.0~rc.1, which sorts before 1.0.0
+          rpmver=$(printf '%s' "$ver" | tr - '~')
+          cargo generate-rpm -s "version = \"$rpmver\"" \
+            -o "dist/obsbot4linux-updater-$ver-1.$ARCH.rpm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-rpm-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Builds from the source tarball in an Arch container; independent of `binary`.
+  arch:
+    needs: [version, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            # Arch Linux, daily image, pinned by digest
+            arch_image: archlinux/archlinux@sha256:e7bf114051509ad3685782e27382fddf9d05f30777b8b882ff1a139aa337ad74
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+            # Arch Linux ARM (menci/archlinuxarm, daily multi-arch), pinned by digest
+            arch_image: menci/archlinuxarm@sha256:2d237f42097a1406ac2a56d3427989a1384cf7ff36a35250f10a427e419e97ad
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Arch package
+        env:
+          ARCH_IMAGE: ${{ matrix.arch_image }}
+          VER: ${{ needs.version.outputs.ver }}
+        run: scripts/build-arch.sh "$ARCH_IMAGE" "$VER" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-arch-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Lists the files of every package and compares the list with packaging/contents.txt, so that
+  # a change to what a package holds shows up in review. A release needs it too.
+  contents:
+    needs: [version, binary, deb, rpm, arch]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - run: sudo apt-get install -y --no-install-recommends libarchive-tools rpm
+      # [profile.release] strip = true must reach every package (cargo ignores a member
+      # manifest's profile, and the file list alone would not show it)
+      - name: The packaged binaries are stripped
+        run: |
+          for pkg in dist/obsbot4linux-updater*; do
+            case $pkg in
+            *.deb) bsdtar -xOf "$pkg" 'data.tar*' > payload ;;
+            *) cp "$pkg" payload ;;
+            esac
+            for name in obsbot4linux-updater; do
+              bin=$(bsdtar -tf payload | grep -E "(usr/bin|-linux)/$name\$")
+              bsdtar -xOf payload "$bin" > binary
+              info=$(file -b binary)
+              echo "$pkg $name: $info"
+              case $info in
+              *', stripped') ;;
+              *) echo "::error::$pkg ships an unstripped $name"; exit 1 ;;
+              esac
+            done
+          done
+          rm -f payload binary
+      # no libudev dependency, packages carry no install script (they change nothing on the
+      # system beyond their files), and the glibc floor that the README names holds
+      - name: The packages keep their claims
+        run: |
+          for pkg in dist/obsbot4linux-updater*; do
+            case $pkg in
+            *.deb) bsdtar -xOf "$pkg" 'data.tar*' > payload ;;
+            *) cp "$pkg" payload ;;
+            esac
+            for name in obsbot4linux-updater; do
+              bin=$(bsdtar -tf payload | grep -E "(usr/bin|-linux)/$name\$")
+              bsdtar -xOf payload "$bin" > binary
+              if readelf -d binary | grep -q 'NEEDED.*udev'; then
+                echo "::error::$pkg: $name links libudev"; exit 1
+              fi
+              glibc=$(readelf --dyn-syms -W binary | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu | tail -n1)
+              echo "$pkg $name: needs $glibc"
+              # the Arch package is built on current Arch: no floor
+              case $pkg in
+              *.pkg.tar.zst) ;;
+              *)
+                [ "$(printf '%s\nGLIBC_2.34\n' "$glibc" | sort -V | tail -n1)" = GLIBC_2.34 ] || {
+                  echo "::error::$pkg: $name needs $glibc, the README names glibc 2.34"; exit 1
+                } ;;
+              esac
+            done
+            case $pkg in
+            *.deb) scripts=$(bsdtar -xOf "$pkg" 'control.tar*' | bsdtar -tf - | grep -E '/(pre|post)(inst|rm)$' || true) ;;
+            *.rpm) scripts=$(rpm -qp --scripts "$pkg" | grep scriptlet || true) ;;
+            *.pkg.tar.zst) scripts=$(bsdtar -tf "$pkg" | grep -x '\.INSTALL' || true) ;;
+            *) scripts= ;;
+            esac
+            [ -z "$scripts" ] || { echo "::error::$pkg has install scripts: $scripts"; exit 1; }
+          done
+          rm -f payload binary
+      - name: Compare the package contents
+        env:
+          VER: ${{ needs.version.outputs.ver }}
+        run: |
+          scripts/package-contents.sh dist "$VER" > contents.txt
+          cat contents.txt
+          diff -u packaging/contents.txt contents.txt
+      # the list itself, also when it differs, to update packaging/contents.txt from
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-contents
+          path: contents.txt
+          if-no-files-found: error
+
+  # Tags only: a pull request builds the packages above and publishes nothing.
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [binary, deb, rpm, arch, contents]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # build provenance attestation: OIDC token and the attestations API
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - run: cd dist && sha256sum obsbot4linux-updater* > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/changelog-section.sh "$GITHUB_REF_NAME" > notes.md
+          # a release candidate is a pre-release: never "latest", the project page keeps the
+          # last release
+          pre=
+          case $GITHUB_REF_NAME in
+          *-rc.*) pre=--prerelease ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag $pre --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md dist/*

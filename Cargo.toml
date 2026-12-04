@@ -26,3 +26,29 @@ thiserror = "2"
 
 [dev-dependencies]
 hex = "0.4"
+
+# strip reaches every package: cargo ignores a member manifest's profile
+[profile.release]
+strip = true
+
+[package.metadata.deb]
+maintainer = "Thomas Kroll <t.kroll@outlook.com>"
+section = "video"
+extended-description = "Flashes an official OBSBOT firmware file onto the Tiny 2 Lite without\nOBSBOT Center or Windows. Unofficial, use at your own risk: a failed flash can\nleave the camera unusable. https://github.com/hellwand/obsbot4linux-updater"
+depends = "$auto"
+license-file = ["LICENSE", "0"]
+assets = [
+    ["target/release/obsbot4linux-updater", "usr/bin/", "755"],
+    ["70-obsbot-usbfs.rules", "usr/lib/udev/rules.d/", "644"],
+    ["README.md", "usr/share/doc/obsbot4linux-updater/", "644"],
+    ["CHANGELOG.md", "usr/share/doc/obsbot4linux-updater/", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/obsbot4linux-updater", dest = "/usr/bin/obsbot4linux-updater", mode = "755" },
+    { source = "70-obsbot-usbfs.rules", dest = "/usr/lib/udev/rules.d/70-obsbot-usbfs.rules", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/obsbot4linux-updater/README.md", mode = "644", doc = true },
+    { source = "CHANGELOG.md", dest = "/usr/share/doc/obsbot4linux-updater/CHANGELOG.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/obsbot4linux-updater/LICENSE", mode = "644" },
+]

@@ -1,0 +1,52 @@
+# Builds the committed HEAD of the checkout this file lives in (uncommitted changes are left
+# out). The release workflow sets UPDATER_TARBALL to a source tarball of the tag instead.
+pkgname=obsbot4linux-updater
+# Cargo.toml's version, with the "-" of a pre-release dropped (1.0.0-rc.1 is 1.0.0rc.1, which
+# vercmp sorts before 1.0.0); scripts/changelog-section.sh fails the release unless they match.
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Firmware updater for the OBSBOT Tiny 2 Lite on Linux (unofficial)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/hellwand/obsbot4linux-updater'
+license=('GPL-3.0-or-later')
+depends=('gcc-libs' 'glibc')
+# git: obsbot-proto is a git dependency (a tag of hellwand/obsbot4linux), fetched in prepare()
+makedepends=('cargo' 'git')
+options=('!debug')
+
+if [[ -n ${UPDATER_TARBALL:-} ]]; then
+  source=("$pkgname-$pkgver.tar.gz::file://$UPDATER_TARBALL")
+  # A local file the caller just made; there is no published checksum to check it against.
+  sha256sums=('SKIP')
+  _src="$pkgname-$pkgver"
+else
+  source=("$pkgname::git+file://$(realpath "$startdir/../..")")
+  sha256sums=('SKIP')
+  _src="$pkgname"
+fi
+
+# The only step with network access: cargo fetches the crates and the obsbot-proto git source
+# (as the Arch Rust package guidelines do); build() and check() then run with --frozen.
+prepare() {
+  cd "$_src"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$_src"
+  cargo build --frozen --release
+}
+
+# The tests never touch hardware.
+check() {
+  cd "$_src"
+  cargo test --frozen
+}
+
+package() {
+  cd "$_src"
+  install -Dm755 target/release/obsbot4linux-updater -t "$pkgdir/usr/bin"
+  install -Dm644 70-obsbot-usbfs.rules -t "$pkgdir/usr/lib/udev/rules.d"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
