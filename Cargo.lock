@@ -235,8 +235,8 @@ dependencies = [
 
 [[package]]
 name = "obsbot-proto"
-version = "1.3.0"
-source = "git+https://github.com/hellwand/obsbot4linux?tag=v1.3.0#1fac3c31ecb323bbd0c18c169214ac456ffab13f"
+version = "1.4.0"
+source = "git+https://github.com/hellwand/obsbot4linux?tag=v1.4.0#fd06af21d28e9d3389c00f8849cf8dec551f926f"
 dependencies = [
  "schemars",
  "serde",
