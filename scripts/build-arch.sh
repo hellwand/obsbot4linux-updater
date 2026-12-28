@@ -23,14 +23,15 @@ chmod -R a+rwX "$work"
 # calling user (HOST_UID/HOST_GID): their uids differ on CI runners, and without the
 # chown the cleanup trap above cannot delete the files (and /tmp is sticky).
 # PKGEXT is set because Arch Linux ARM's makepkg.conf still defaults to .pkg.tar.xz.
-# makepkg needs base-devel (fakeroot, strip, ...); newer daily images no longer ship it.
+# makepkg needs base-devel (fakeroot, strip, ...) and the depends of the PKGBUILD (gcc-libs);
+# newer daily images no longer ship them.
 # Arch does not support partial upgrades, so installing cargo (and git for the obsbot-proto
 # git dependency) needs -Syu. That pulls the current packages from the mirrors: the image digest pins only the starting point, the
 # build is not reproducible.
 docker run --rm -v "$work:/work" -e VER="$ver" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$image" sh -ec '
   trap "chown -R \$HOST_UID:\$HOST_GID /work" EXIT
-  pacman -Syu --noconfirm --needed --disable-sandbox base-devel cargo git
+  pacman -Syu --noconfirm --needed --disable-sandbox base-devel cargo gcc-libs git
   useradd -m builder
   chown -R builder /work
   su builder -c "cd /work && UPDATER_TARBALL=/work/obsbot4linux-updater-$VER.tar.gz PKGDEST=/work/out PKGEXT=.pkg.tar.zst makepkg --noconfirm"
