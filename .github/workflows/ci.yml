@@ -13,9 +13,14 @@ env:
   # Bump deliberately, a new clippy can bring new lints.
   RUSTUP_TOOLCHAIN: "1.99.1"
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   fmt:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,6 +30,7 @@ jobs:
 
   clippy:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +40,7 @@ jobs:
 
   test:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +53,7 @@ jobs:
     if: always()
     needs: [fmt, clippy, test]
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     env:
       JOBS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.test.result }}
     steps:
